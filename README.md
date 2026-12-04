@@ -1,112 +1,55 @@
-# YdkGen: Transformer-Based Yu-Gi-Oh! Deck Generator (Pure PyTorch)
-A PyTorch-native causal transformer model purpose-built for generating valid Yu-Gi-Oh! deck lists (`.ydk` files). This model is adapted to the unique constraints of trading card game (TCG) deck building—departing from standard causal language models to support unordered, repeatable card collections with Yu-Gi-Oh!-specific format and banlist rules. [Github](https://github.com/zisisnotzis/ydkgen).
+# YdkGen — fixed-snapshot Yu-Gi-Oh! deck generation experiment
 
-## Model Architecture
-YdkGen implements a **causal transformer optimized for unordered, repeatable class collections**, with core design modifications to address the fundamental differences between TCG deck generation and traditional language modeling. Unlike standard causal LMs, deck generation requires handling:
-- Unordered card sequences (deck order does not impact play)
-- Repeatable cards (0–3 copies per card, per Yu-Gi-Oh! rules)
-- Effective duplicate ID restrictions
-- Fixed main/extra deck card count limits
-- Banlist (Limited/Forbidden) card restrictions
-- Continuously growing vocabulary (new Yu-Gi-Oh! cards are regularly released)
-- Ambiguous "correctness" (no single optimal deck build for a meta/archetype)
-- Under-specified deck building logic (context-dependent play patterns)
+Generate one `.ydk` on CPU with fixed Model 0 weights and independently check it against the **2026.10 TCG** snapshot. The default is **40 Main / 15 Extra / 0 Side**. This is a research example, not a general-purpose deck builder, a claim about deck strength, or a reproducible training release.
 
-### Key Design Choices
-To resolve these challenges, the model uses a **minimal causal transformer backbone** paired with heavy train/test-time data augmentation and beam search inference. Critical architectural optimizations include:
-1. **Prior Knowledge Embedding**: Injects all card metadata (from `cards.cdb`, `strings.conf`, and Lua scripts) directly into the embedding layer—eliminating hard-coded card ID dependencies in the embedding space and reducing vocabulary overfitting.
-2. **Unseen Card Compatibility**: Dropout applied directly to card ID inputs enables theoretical support for unseen cards (with unmapped IDs) by falling back to non-ID metadata pathways (untested).
-3. **Batch Construction**: Decks are shuffled and zero-padded to form fixed-length batches, with causal training used as a flexible train-all-length strategy for variable deck sizes.
-4. **Multi-Mode Loss Function**: Three specialized loss modes tailor the model’s prediction objective to different deck generation strategies (details below).
+**Start with [Quick start](#quick-start).** You provide the exact local files below. They are **not** in the repository; the commands never fetch them. If you cannot obtain a matching EDOPro base database and scripts, this exact experiment is not available on your machine. See the [verification receipt](COMPLETION.md) for what was tested.
 
-### Loss Modes
-The model supports three distinct prediction loss modes, each optimizing for a different deck distribution forecasting strategy:
-- **MODE 0**: Predicts the **full deck card distribution** (normalized softmax) at every token step. The full deck can theoretically be inferred from the first token; greedy sampling of the highest-confidence card (iteratively) improves generation accuracy (analogous to diffusion model sampling).
-- **MODE 1**: Predicts the **remaining deck card distribution** (normalized softmax) at every token step (outputs class 0 if the remaining deck is empty).
-- **MODE 2**: Predicts **logits for any remaining card** (all valid remaining cards score equally). Probabilities are aggregated via `logsumexp`—*this mode exhibits poor performance and is provided only as a baseline*.
+## Quick start
 
-### Inference
-Inference compensates for the selected training loss mode and leverages **beam search** to enhance generation quality and adherence to Yu-Gi-Oh! deck rules.
+Use a Linux shell (tested under Ubuntu on WSL), Git, and an existing Python 3.12 environment with a CPU build of PyTorch and NumPy. The checkout must include the [historical source commit](https://github.com/ZisIsNotZis/ydkgen/tree/70d2de36ceff4bf729e77ed46c57ff52f4ab86bd); use a regular clone, not a shallow clone or source ZIP.
 
-## Prerequisites
-### Dependencies
-Install required Python packages via `pip`:
-```bash
-pip install -r requirements.txt
+```sh
+git clone https://github.com/ZisIsNotZis/ydkgen.git
+cd ydkgen
 ```
 
-### Required Data Files
-The model relies on Yu-Gi-Oh! card/format metadata and training deck data—place these files in the project root with the following structure (copy from [YGOPro](https://github.com/Fluorohydride/ygopro) or it's successors):
-- `deck/*.ydk` or `deck/*/*.ydk`: Training data (valid Yu-Gi-Oh! deck lists)
-- `cards.cdb`: Comprehensive card metadata (stats, archetypes, types, etc.)
-- `lflist.conf`: Official Yu-Gi-Oh! banlist (Limited/Forbidden/Restricted; uses the latest version by default)
-- `strings.conf`: Card set name metadata (**currently unused** in the current implementation)
-- `script/c*.lua`: Card effect/implementation logic (for advanced metadata extraction)
+Set these paths to your own directories before running the experiment. Keep all inputs and output **outside the Git checkout**. `EDOPRO` is a local Linux portable EDOPro 41.0.2 directory with `expansions/cards.cdb` and `script/official/`. The script directory is used for model features even if the editor is not opened. `OUT` must be a new `.ydk` in an existing writable directory that supports hard links. The CLI will not overwrite it.
 
-## Training
-Initiate training with the default configuration using the following command:
-```bash
-python train.py
+```sh
+PYTHON=python3                   # or the path to your CPU Python
+ASSETS=/path/to/pinned-assets
+EDOPRO=/path/to/portable-edopro
+OUT=/path/to/output/my-first.ydk
+
+timeout --kill-after=5s 110s "$PYTHON" -E -s -B first_use/generate.py \
+  --assets "$ASSETS" --edopro-dir "$EDOPRO" --output "$OUT"
+
+timeout --kill-after=5s 20s "$PYTHON" -E -s -B first_use/validate.py \
+  --assets "$ASSETS" --base-cdb "$EDOPRO/expansions/cards.cdb" --deck "$OUT"
 ```
 
-### Custom Training Configuration
-All hyperparameters and training settings are configurable directly in `train.py` for custom runs. Below are the key tunable parameters with their default values and descriptions:
-```python
-# Model Checkpoint Configuration
-FILE = 'model0'     # Auto-saves/loads checkpoints to/from {FILE}{N}.pth
-# Hardware/Precision
-DEV = 'cuda'        # Use 'cpu' for systems without a CUDA-enabled GPU
-AMP = torch.float16 # Use torch.float32 if DEV = 'cpu' (no mixed precision)
-# Transformer Architecture
-DIM = 256           # Core model embedding/hidden dimension
-LAYER = 5           # Number of transformer encoder/decoder layers
-HDIM = 16           # Dimension per attention head
-MLP = 4/3           # MLP hidden dimension scale factor (relative to DIM)
-DROP = 0.1          # Global dropout rate (applied to embeddings/attention/MLP)
-# Optimization
-LR = 0.0007         # AdamW learning rate
-WD = 1e-4           # AdamW weight decay (regularization)
-BS = 16             # Training batch size (adjust for GPU memory)
-# Training Loop
-EPOCH = 1000        # Number of checkpoint save iterations
-ITER = 20000        # Training steps per checkpoint save
-# Loss Mode (match inference mode)
-MODE = 0            # 0: Full deck distribution (softmax) at each token
-                    # 1: Remaining deck distribution (softmax) at each token
-                    # 2: Remaining card logits (logsumexp aggregation; baseline)
-```
+Look for `2026.10 TCG independent PASS (Main/Extra/Side: 40/15/0)`, `local output: …`, and then the standalone check `2026.10 TCG (40, 15, 0): PASS`. The generator checks the staged YDK before writing the final file. A missing or wrong-hash input stops the command; it never substitutes a different model, card database, or rules list.
 
-## Pretrained Checkpoints
-Pretrained model checkpoints and tokenizer data are available via multiple mirrors (Hugging Face, HF Mirror, ModelScope) for immediate inference/finetuning. All checkpoints adhere to Yu-Gi-Oh! format rules and are trained on the provided YDK dataset.
+**Optional editor round trip:** use a fresh `OUT` and add `--editor` to the generate command. This additionally requires the compatible EDOPro **Linux** portable binary and its runtime assets, a working X11 display (WSLg was used), libX11, `xwininfo`, software rendering, and `bwrap` with working network/PID namespaces. The automation uses the tested EDOPro 41.0.2 window layout; other layouts or builds may fail. It opens a temporary editor with no external network and a fresh configuration, saves and reads back the deck, and requires the same cards **and order** in each section before writing `OUT`. It does not touch your ordinary EDOPro profile or run native `CheckDeck`. `--details` adds the generated hash and, with `--editor`, the editor readback hash.
 
-| Name          | Mirror 1 (Hugging Face) | Mirror 2 (HF Mirror) | Mirror 3 (ModelScope) | Description                                                                 |
-|---------------|-------------------------|----------------------|----------------------|-----------------------------------------------------------------------------|
-| [model.i](https://huggingface.co/zisisnotzis/ydkgen/resolve/main/model.i) | [model.i](https://hf-mirror.com/zisisnotzis/ydkgen/resolve/main/model.i) | [model.i](https://www.modelscope.cn/ziszis/ydkgen/resolve/main/model.i) | Tokenizer data (binary numpy.int32 array format)                            |
-| [model0.pth](https://huggingface.co/zisisnotzis/ydkgen/resolve/main/model0.pth) | [model0.pth](https://hf-mirror.com/zisisnotzis/ydkgen/resolve/main/model0.pth) | [model0.pth](https://www.modelscope.cn/ziszis/ydkgen/resolve/main/model0.pth) | Model checkpoint (MODE 0; PyTorch `.pth` format)                            |
-| [model1.pth](https://huggingface.co/zisisnotzis/ydkgen/resolve/main/model1.pth) | [model1.pth](https://hf-mirror.com/zisisnotzis/ydkgen/resolve/main/model1.pth) | [model1.pth](https://www.modelscope.cn/ziszis/ydkgen/resolve/main/model1.pth) | Model checkpoint (MODE 1; PyTorch `.pth` format)                            |
-| [model2.pth](https://huggingface.co/zisisnotzis/ydkgen/resolve/main/model2.pth) | [model2.pth](https://hf-mirror.com/zisisnotzis/ydkgen/resolve/main/model2.pth) | [model2.pth](https://www.modelscope.cn/ziszis/ydkgen/resolve/main/model2.pth) | Model checkpoint (MODE 2; PyTorch `.pth` format) – *poor performance (baseline)* |
+**Optional diagnostics:** append `--self-test` to the validator command to check six deliberate in-memory corruptions of a passing YDK with an Extra Deck. For the two asset-free constraint tests, run `python3 -E -s -B first_use/test_tcg_4763.py`. A nonzero status from the generator or validator means failure.
 
-## Dataset
-The model is trained on a curated small dataset of valid Yu-Gi-Oh! `.ydk` deck lists, available via the same mirrors as the pretrained checkpoints:
+## Fixed inputs (obtain separately if you have the right to use them)
 
-| Name  | Mirror 1 (Hugging Face Datasets) | Mirror 2 (HF Mirror Datasets) | Mirror 3 (ModelScope Datasets) | Description               |
-|-------|----------------------------------|-------------------------------|--------------------------------|---------------------------|
-| [ydk](https://huggingface.co/datasets/zisisnotzis/ydk) | [ydk](https://hf-mirror.com/datasets/zisisnotzis/ydk) | [ydk](https://www.modelscope.cn/datasets/ziszis/ydk) | Curated Yu-Gi-Oh! YDK dataset |
+The links identify upstream snapshots; they are not a license grant, an asset mirror or a guarantee that an older version is still obtainable. Keep the four named files in `ASSETS` unchanged. The base database comes from the [Project Ignis EDOPro](https://projectignis.github.io/) portable installation, not an arbitrary current `cards.cdb`. The same SHA identifies the validated base regardless of install location. The accompanying official script directory is read as supplied; the generator does not certify it as a training-era snapshot.
 
-## Inference & Evaluation
-Run the script to generate Yu-Gi-Oh! decks with the pretrained model (or custom checkpoints) and evaluate generation quality. Generated decks are saved as `.ydk` files for direct use in Yu-Gi-Oh! simulators.
+| File | Source | SHA-256 |
+| --- | --- | --- |
+| `model.i` (39,648 bytes) | [Hugging Face, fixed revision](https://huggingface.co/zisisnotzis/ydkgen/blob/814d6385b55ee0cf29c1d71be60b33609e12f738/model.i) | `95f51855b0b503fa808d20d21452502aae2f65198ab86e2b9496753a3b0dc019` |
+| `model0.pth` (78,983,142 bytes) | [Hugging Face, same fixed revision](https://huggingface.co/zisisnotzis/ydkgen/blob/814d6385b55ee0cf29c1d71be60b33609e12f738/model0.pth) | `d3882a056eae9c0b10fdf6a2c62c4c240cb86d1bdb7b9caf618016949711048d` |
+| `cards.delta.cdb` (1,527,808 bytes) | [ProjectIgnis/DeltaBagooska, fixed commit](https://github.com/ProjectIgnis/DeltaBagooska/blob/f606b7a4330434aacc80bbee88afc4919fff1c79/cards.delta.cdb) | `1b54770006717a3094cf5ab05af731d9e31ec2fbec512a9ed283e7cb6e155ad0` |
+| `0TCG.lflist.conf` (8,995 bytes) | [ProjectIgnis/LFLists, fixed commit](https://github.com/ProjectIgnis/LFLists/blob/038204fb665fd4b34b8c5cd4f0e9c1bd53831b16/0TCG.lflist.conf) | `24a78cae14a067b41b1aa669011ae725e4a7c0bacfbcdf6aba5bf9dfcced128c` |
+| `expansions/cards.cdb` | existing EDOPro 41.0.2 Linux portable installation used in the test | `c49a077285e1d999f32056cb65303b75e311e859b4486c48f41772a193069225` |
 
-### Run Inference/Evaluation
-```bash
-python eval.py
-```
+## What this verifies—and what it does not
 
-### Custom Inference Configuration
-Tune inference parameters in `eval.py` for custom deck generation—**ensure the `MODE` matches the checkpoint’s training loss mode** for valid results:
-```python
-FILE = 'model0'  # Loads checkpoint from {FILE}.pth; saves generated decks to deck/{FILE}.ydk
-DEV = 'cpu'      # CPU is sufficient for inference (CUDA not required)
-MODE = 0         # Training loss mode of the checkpoint (MANDATORY MATCH)
-NUM = 55         # Total cards in generated deck (follows Yu-Gi-Oh! official format rules)
-BEAM = 256       # Beam search width (higher = better generation, slower inference; reduce for resource-constrained systems)
-```
+The original code is a PyTorch causal transformer that scores cards from deck context. The new entry uses the historical model in scratch on CPU: Mode 0 ranks eligible cards, while hard constraints enforce Main/Extra allocation, TCG scope, same-name copy limits and the selected banlist. A separate reader checks the actual YDK against the base database plus Delta overlay and rules. This is one supported first-use path, not all formats, models, cards, hosts or decks.
+
+The root `train.py` and `eval.py` are **historical**, not Quick Start commands. The fixed source tree does not carry a training corpus, a pinned training environment or a matching training-era metadata snapshot. The old search produced an out-of-bounds 19 Main / 36 Extra result after compatibility fixes; a deck being readable by EDOPro did not make it legal. No training reproducibility, model-over-baseline, strategy, or duel claim is made here.
+
+Source code: [AGPL-3.0](LICENSE). Third-party data and EDOPro are not distributed here and are not covered by this project's source license. For experiments or fixes, see the [local test](first_use/test_tcg_4763.py) and [open an issue](https://github.com/ZisIsNotZis/ydkgen/issues). Do not attach weights, other third-party files, deck files, or private environment logs.
