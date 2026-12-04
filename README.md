@@ -1,5 +1,7 @@
 # YdkGen — fixed-snapshot Yu-Gi-Oh! deck generation experiment
 
+**Completed: fixed-snapshot 2026.10 TCG first-use experiment (one CPU-generated deck).** [Verification receipt](COMPLETION.md)
+
 Generate one `.ydk` on CPU with fixed Model 0 weights and independently check it against the **2026.10 TCG** snapshot. The default is **40 Main / 15 Extra / 0 Side**. This is a research example, not a general-purpose deck builder, a claim about deck strength, or a reproducible training release.
 
 **Start with [Quick start](#quick-start).** You provide the exact local files below. They are **not** in the repository; the commands never fetch them. If you cannot obtain a matching EDOPro base database and scripts, this exact experiment is not available on your machine. See the [verification receipt](COMPLETION.md) for what was tested.
